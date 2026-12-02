@@ -864,10 +864,33 @@
       width: clamp(92px, 12vw, 155px);
     }
 
-    .cat-right video {
-      filter: url(#chroma-green);
+    .cat-right video,
+    .cat-right canvas {
+      width: 100%;
+      height: auto;
+      display: block;
       -webkit-mask-image: radial-gradient(ellipse 46% 46% at 50% 52%, #000 66%, transparent 98%);
       mask-image: radial-gradient(ellipse 46% 46% at 50% 52%, #000 66%, transparent 98%);
+    }
+
+    .cat-right video {
+      filter: url(#chroma-green);
+    }
+
+    .cat-right.canvas-active video {
+      position: absolute;
+      width: 2px;
+      height: 2px;
+      opacity: 0.01;
+      pointer-events: none;
+    }
+
+    .cat-right canvas {
+      display: none;
+    }
+
+    .cat-right.canvas-active canvas {
+      display: block;
     }
 
     .girl-cutout {
@@ -875,13 +898,29 @@
       filter: drop-shadow(0 12px 22px rgba(107, 79, 160, 0.25));
     }
 
-    .girl-cutout img {
+    .girl-cutout img,
+    .girl-cutout canvas {
       width: 100%;
       height: auto;
       display: block;
-      filter: url(#chroma-green);
       -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
       mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+    }
+
+    .girl-cutout img {
+      filter: url(#chroma-green);
+    }
+
+    .girl-cutout.canvas-active img {
+      display: none;
+    }
+
+    .girl-cutout canvas {
+      display: none;
+    }
+
+    .girl-cutout.canvas-active canvas {
+      display: block;
     }
 
     /* Bottom-left side: white dancing cat */
@@ -1333,11 +1372,13 @@
     <video src="cat1.mp4" loop muted playsinline preload="auto" disablepictureinpicture></video>
   </div>
   <div class="right-cats-stack" aria-hidden="true">
-    <div class="dancing-cat cat-right">
-      <video src="cat2.mp4" loop muted playsinline preload="auto" disablepictureinpicture></video>
+    <div class="dancing-cat cat-right" id="cat-right-wrap">
+      <video id="cat2-video" src="cat2.mp4" loop muted playsinline preload="auto" disablepictureinpicture></video>
+      <canvas id="cat2-canvas"></canvas>
     </div>
-    <div class="girl-cutout">
-      <img src="girl.jpg" alt="Little Juliana" />
+    <div class="girl-cutout" id="girl-wrap">
+      <img id="girl-img" src="girl.jpg" alt="Little Juliana" />
+      <canvas id="girl-canvas"></canvas>
     </div>
   </div>
   <div class="dancing-cat cat-bottom-left" aria-hidden="true">
@@ -1606,6 +1647,113 @@ StebHart💜.`;
       }
 
       document.addEventListener('pointerdown', onFirstInteraction, { once: true });
+    })();
+
+    // =========================================================
+    // MOBILE-SAFE CANVAS CHROMA KEY FOR CAT2 VIDEO & GIRL PHOTO
+    // (Removes neon green background on iOS/Android & desktop HTTPS;
+    //  falls back to SVG #chroma-green filter on file://)
+    // =========================================================
+    (function initCanvasChromaKey() {
+      function keyGreenPixels(data) {
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const maxRB = r > b ? r : b;
+          const greenExcess = g - maxRB;
+
+          if (g > 95 && greenExcess > 38 && r < 150 && b < 150) {
+            data[i + 3] = 0;
+          } else if (g > 85 && greenExcess > 18 && r < 165 && b < 165) {
+            const alpha = Math.max(0, Math.min(255, Math.round((38 - greenExcess) * 12.75)));
+            data[i + 3] = alpha;
+            // Suppress green fringe on edge pixels
+            data[i + 1] = Math.min(g, maxRB + 12);
+          }
+        }
+      }
+
+      // 1. Key out girl.jpg once
+      const girlWrap = document.getElementById('girl-wrap');
+      const girlImg = document.getElementById('girl-img');
+      const girlCanvas = document.getElementById('girl-canvas');
+
+      function processGirl() {
+        if (!girlImg.naturalWidth) return;
+        const maxW = 440;
+        const scale = Math.min(1, maxW / girlImg.naturalWidth);
+        const w = Math.round(girlImg.naturalWidth * scale);
+        const h = Math.round(girlImg.naturalHeight * scale);
+        girlCanvas.width = w;
+        girlCanvas.height = h;
+        const ctx = girlCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(girlImg, 0, 0, w, h);
+        try {
+          const frame = ctx.getImageData(0, 0, w, h);
+          keyGreenPixels(frame.data);
+          ctx.putImageData(frame, 0, 0);
+          girlWrap.classList.add('canvas-active');
+        } catch (e) {
+          // file:// origin fallback uses CSS filter: url(#chroma-green)
+        }
+      }
+
+      if (girlImg.complete) {
+        processGirl();
+      } else {
+        girlImg.addEventListener('load', processGirl);
+      }
+
+      // 2. Key out cat2.mp4 frames continuously
+      const catWrap = document.getElementById('cat-right-wrap');
+      const catVideo = document.getElementById('cat2-video');
+      const catCanvas = document.getElementById('cat2-canvas');
+      let catCtx = null;
+      let catCanvasAllowed = true;
+      let rafId = null;
+
+      function renderCatFrame() {
+        if (!catCanvasAllowed || !catVideo.videoWidth) return false;
+        const maxW = 240;
+        const scale = Math.min(1, maxW / catVideo.videoWidth);
+        const w = Math.round(catVideo.videoWidth * scale);
+        const h = Math.round(catVideo.videoHeight * scale);
+        if (catCanvas.width !== w || catCanvas.height !== h) {
+          catCanvas.width = w;
+          catCanvas.height = h;
+          catCtx = catCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        catCtx.drawImage(catVideo, 0, 0, w, h);
+        try {
+          const frame = catCtx.getImageData(0, 0, w, h);
+          keyGreenPixels(frame.data);
+          catCtx.putImageData(frame, 0, 0);
+          catWrap.classList.add('canvas-active');
+          return true;
+        } catch (e) {
+          catCanvasAllowed = false;
+          catWrap.classList.remove('canvas-active');
+          return false;
+        }
+      }
+
+      function loopCat() {
+        if (!catCanvasAllowed || catVideo.paused || catVideo.ended) {
+          rafId = null;
+          return;
+        }
+        renderCatFrame();
+        rafId = requestAnimationFrame(loopCat);
+      }
+
+      catVideo.addEventListener('loadeddata', renderCatFrame);
+      catVideo.addEventListener('seeked', renderCatFrame);
+      catVideo.addEventListener('play', () => {
+        if (catCanvasAllowed && !rafId) {
+          rafId = requestAnimationFrame(loopCat);
+        }
+      });
     })();
   </script>
 </body>
